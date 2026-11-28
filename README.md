@@ -1,13 +1,39 @@
 # DrainWatch
 
-AI-powered urban drainage monitoring system. DrainWatch accepts manually submitted drain images, runs transformer-based semantic segmentation to classify water flow versus solid waste occlusion, computes a per-drain Choke Index, and surfaces critical blockages to a real-time municipal operations dashboard. When the Choke Index for a drain reaches 70% or above, the system generates a prioritised dispatch queue so field crews can be routed before a choke-point overflows. Continuous camera-source ingestion (CCTV and drone feeds on a schedule) is planned but not yet implemented.
+![From drain images to actionable inspections. An inspector photographs a drain, and an overlay highlights water and waste for review.](docs/assets/drainwatch-overview.png)
+
+[Run locally](#quick-start---run-locally) · [See the workflow](#drainwatch-at-a-glance) · [Explore the architecture](#system-architecture) · [Review model results](#evaluation-results-and-limitations)
+
+AI-powered urban drainage monitoring system. DrainWatch accepts manually submitted drain images, runs transformer-based semantic segmentation to classify water versus solid waste occlusion, computes a per-drain Choke Index, and surfaces critical blockages in a municipal operations dashboard. A Choke Index of 70% or above is classified as critical; operators verify the inspection, create an incident, and assign a field crew. Continuous camera-source ingestion (CCTV and drone feeds on a schedule) is planned but not yet implemented.
 
 This repository contains the full stack: the Python inference backend, the React operations dashboard, the composite training pipeline, and the AWS ECS Fargate deployment configuration. The trained SegFormer checkpoint is not included in the repository (it is 15 MB); see [Model Checkpoint Setup](#model-checkpoint-setup) for how to obtain it.
+
+*The three illustrations in this README are AI-generated concept visuals, not application screenshots or measured model outputs.*
+
+## DrainWatch at a Glance
+
+| 1. Submit | 2. Understand | 3. Respond |
+|-----------|---------------|------------|
+| Upload a drain image and associate it with a monitored asset. | Inspect the water/waste overlay, Choke Index, and severity band. | Verify the evidence, open an incident, and assign a crew. |
+
+<details>
+<summary><strong>Walk through one inspection in 30 seconds</strong></summary>
+
+1. An operator uploads a drain frame through **Analyze Frame**.
+2. SegFormer labels the image; DrainWatch saves an inspection with the source image and segmentation overlay.
+3. Suppose the visible channel contains **7,500 waste pixels** and **2,500 water pixels**. Its Choke Index is **75%**, placing it in the **Critical** band. These numbers are illustrative.
+4. The operator reviews the evidence in **Inspections**, verifies the detection, and creates an incident.
+5. In **Dispatch**, the operator selects an available crew and tracks its work order.
+6. The crew's completion is recorded; incident closure requires a separate verification of the mitigation.
+
+</details>
 
 ---
 
 ## Table of Contents
 
+- [DrainWatch at a Glance](#drainwatch-at-a-glance)
+- [Quick Start - Run Locally](#quick-start---run-locally)
 - [Problem Statement](#problem-statement)
 - [System Architecture](#system-architecture)
 - [Technology Stack](#technology-stack)
@@ -16,7 +42,6 @@ This repository contains the full stack: the Python inference backend, the React
 - [Backend API](#backend-api)
 - [Frontend Dashboard](#frontend-dashboard)
 - [Repository Structure](#repository-structure)
-- [Quick Start - Run Locally](#quick-start---run-locally)
 - [Local Development](#local-development)
 - [Deployment](#deployment)
 - [Environment Variables](#environment-variables)
@@ -62,47 +87,49 @@ The script will:
 
 Urban municipalities manage thousands of open-drain networks that are monitored entirely reactively. Crews are dispatched only after a drain overflows and damages surrounding zones. There is no automated telemetry capable of detecting solid waste accumulation before a blockage becomes catastrophic.
 
-DrainWatch addresses this by treating every camera feed as a sensor. Each uploaded frame is passed through a segmentation model that labels every pixel as either clear water channel, debris occlusion, or surrounding surface. The resulting pixel ratios are converted into a Choke Index score and persisted to a database, giving operations teams a quantitative, searchable record of drain health over time.
+DrainWatch addresses this by treating each submitted drain image as an inspection. Each uploaded frame is passed through a segmentation model that labels every pixel as either clear water channel, debris occlusion, or surrounding surface. The resulting pixel ratios are converted into a Choke Index score and persisted to a database, giving operations teams a quantitative, searchable record of drain health over time.
 
 ---
 
 ## System Architecture
 
-```
-Camera Feed (Drone / CCTV)
-        |
-        v
-  [FastAPI Backend]
-        |
-        +-- SegFormer Segmentation Model (PyTorch, CPU)
-        |        |
-        |        +-- Pixel-level water vs. debris classification
-        |        +-- Choke Index computation (0-100%)
-        |        +-- Segmentation overlay image generation
-        |
-        +-- Storage Router
-        |        |
-        |        +-- Amazon S3  (source image + overlay image)
-        |        +-- Amazon DynamoDB  (analysis record, choke score, timestamp)
-        |
-        +-- Auth Router
-        |        |
-        |        +-- PBKDF2 password hashing + HTTP-only session cookies
-        |        +-- Supabase PostgreSQL  (user and session persistence)
-        |
-        +-- REST API  (served to React dashboard)
-        |
-  [React Dashboard]  (served as SPA from same FastAPI container)
-        |
-        +-- Overview        (fleet-level choke index summary)
-        +-- Inspections     (per-drain analysis history)
-        +-- Incidents       (auto-generated critical alerts above 70% threshold)
-        +-- Dispatch        (prioritised crew assignment queue)
-        +-- Operational Map (geospatial drain status overlay)
-        +-- Administration  (user and source management)
+```mermaid
+flowchart TD
+    operator["Operator submits a drain image"] --> dashboard
+
+    dashboard["React dashboard · static bundle"] <-->|"REST API + session cookie"| api["FastAPI · serves UI and API"]
+    api --> model["SegFormer-b0 · CPU inference"]
+    model --> score["Choke Index + segmentation overlay"]
+    score --> persist["Persist evidence and records"]
+    persist --> media[("S3 · image evidence")]
+    persist --> ops[("Supabase · operational entities")]
+    persist -->|"Legacy endpoint"| readings[("DynamoDB · readings")]
+    persist -.->|"Local fallback"| local[("Files + JSON / JSONL")]
+
+    classDef primary fill:#eff4ff,stroke:#175cd3,color:#101828
+    classDef storage fill:#f8fafc,stroke:#667085,color:#101828
+    class dashboard,api,model,score,persist primary
+    class media,readings,ops,local storage
 ```
 
 The entire backend and frontend are packaged into a single Docker image and run as one container on AWS ECS Fargate. The frontend is compiled to a static bundle at build time and served directly by the FastAPI process via `StaticFiles`. There is no separate frontend server.
+
+The diagram follows a manual upload through analysis and storage. Operational entities (including inspections, incidents, users, and sessions) use Supabase when configured, with DynamoDB or local JSONL as alternatives. Legacy readings use a separate time-series store. Scheduled CCTV and drone ingestion is planned and is not part of the active pipeline.
+
+<details>
+<summary><strong>Follow the code behind the diagram</strong></summary>
+
+| Stage | Implementation |
+|-------|----------------|
+| Validate a manual upload | [`analysis.py`](src/drainwatch/api/routers/analysis.py) |
+| Load and run SegFormer | [`segformer.py`](src/drainwatch/model/segformer.py) |
+| Compute the Choke Index | [`index.py`](src/drainwatch/choke/index.py) |
+| Render image evidence | [`overlay.py`](src/drainwatch/choke/overlay.py) |
+| Store images and legacy readings | [`storage.py`](src/drainwatch/api/storage.py) |
+| Persist operational entities | [`store.py`](src/drainwatch/ops/store.py) |
+| Verify inspections and manage dispatch | [`domain.py`](src/drainwatch/ops/domain.py) |
+
+</details>
 
 ---
 
@@ -185,6 +212,10 @@ All container stdout and stderr is streamed to the `/ecs/drainwatch` log group.
 
 ## Machine Learning Pipeline
 
+![Illustrative drain image beside a matching segmentation concept: blue marks water, magenta marks waste, and concrete structure remains untinted.](docs/assets/segmentation-explained.png)
+
+*Concept illustration: the overlay explains the class colours; it is not a prediction from the trained checkpoint.*
+
 **Model**
 
 DrainWatch uses [SegFormer-b0](https://huggingface.co/nvidia/segformer-b0-finetuned-ade-512-512), a transformer-based semantic segmentation model pre-trained on ADE20K. The ADE20K pre-training is intentional: the encoder already represents water, road, earth, and vegetation, which covers the visual vocabulary of urban drainage environments. The classification head is fine-tuned on a composite dataset built from:
@@ -203,6 +234,14 @@ After segmentation, each pixel is classified into one of three semantic groups:
 
 The Choke Index is computed as the ratio of debris pixels to total drain channel pixels (debris + clear water). A score of 0 means the drain is fully clear. A score of 100 means the visible channel is completely occluded.
 
+```text
+                     waste pixels
+Choke Index (%) = ─────────────────────── × 100
+                  waste + water pixels
+```
+
+Background pixels do not enter the denominator. This measures visible channel occlusion, not water flow rate.
+
 Three alert bands are defined:
 
 | Band | Threshold | Meaning |
@@ -213,7 +252,7 @@ Three alert bands are defined:
 
 **Segmentation Overlay**
 
-For each analysis, a colour-coded overlay image is generated and stored alongside the source frame. Blue pixels represent identified water channel. Red pixels represent debris occlusion. This overlay is displayed in the Inspections page of the dashboard.
+For each analysis, a colour-coded overlay image is generated and stored alongside the source frame. Blue pixels represent identified water channel. Magenta pixels represent debris occlusion; surrounding structure remains untinted. This overlay is displayed in the Inspections page of the dashboard.
 
 **CPU Compatibility**
 
@@ -249,7 +288,39 @@ Returns a JSON object indicating whether the model loaded successfully, whether 
 
 ## Frontend Dashboard
 
+![Conceptual operator workflow: review segmentation evidence, select a field crew, and record drain-cleaning completion.](docs/assets/field-response.png)
+
+*Concept illustration of the human-operated response workflow; the actual screens are implemented in [`frontend/src/pages`](frontend/src/pages).*
+
 The dashboard is a single-page application served from the same container as the API. After the Vite build, the compiled output is placed at `frontend/dist/` and mounted at the root path by FastAPI.
+
+<details>
+<summary><strong>Explore the inspection-to-resolution flowchart</strong></summary>
+
+```mermaid
+flowchart TD
+    upload["Upload frame"] --> inspection["Inspection · awaiting review"]
+    inspection --> review{"Operator reviews evidence"}
+    review -->|"False detection"| rejected["Record rejection + reason"]
+    review -->|"Verified"| verified["Verified inspection"]
+    verified -->|"Operator creates incident"| incident["Incident"]
+    incident --> assign["Select crew + dispatch work order"]
+    assign --> work["Track field work"]
+    work --> completed["Record work-order completion"]
+    completed --> mitigation["Verify mitigation separately"]
+    mitigation --> closed["Close incident"]
+
+    classDef human fill:#eff4ff,stroke:#175cd3,color:#101828
+    classDef done fill:#ecfdf3,stroke:#15803d,color:#14532d
+    classDef rejected fill:#fff1f2,stroke:#d92d20,color:#881337
+    class review,verified,assign,mitigation human
+    class completed,closed done
+    class rejected rejected
+```
+
+**Reading the workflow:** a critical score indicates priority; verification, incident creation, and crew assignment are operator actions. Completing a work order does not automatically close its incident.
+
+</details>
 
 **Pages**
 
@@ -257,7 +328,7 @@ The dashboard is a single-page application served from the same container as the
 - **Login** - Authentication form. On success, a session cookie is set.
 - **Overview** - Fleet-level summary. Shows total drains monitored, number in each alert band, and a recent activity feed.
 - **Inspections** - Per-drain inspection list. Each inspection shows the source frame, the segmentation overlay, the Choke Index score, the alert band, and the timestamp.
-- **Incidents** - All drains currently above the critical threshold. Sorted by Choke Index descending.
+- **Incidents** - Incidents created from verified inspections, with severity and response state.
 - **Dispatch** - Crew assignment interface. Operators can assign field crews to incidents and mark work orders as in progress or resolved.
 - **Operational Map** - Leaflet-based map with drain asset markers colour-coded by alert band.
 - **Administration** - User management and monitoring source registration. Admin-only.
@@ -562,6 +633,22 @@ The checkpoint directory must contain `config.json` and `model.safetensors`. The
 ## Evaluation Results and Limitations
 
 The model was trained for 12 epochs on a composite dataset of 3,323 training samples and 586 validation samples.
+
+```mermaid
+---
+config:
+    themeVariables:
+        xyChart:
+            plotColorPalette: "#175cd3"
+---
+xychart-beta
+    title "Validation checkpoint-selection score by epoch"
+    x-axis "Epoch" [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    y-axis "Mean water + waste IoU" 0 --> 1
+    line [0.5472, 0.5858, 0.6286, 0.6090, 0.5799, 0.6492, 0.6481, 0.6544, 0.6513, 0.6727, 0.6788, 0.6930]
+```
+
+*Source: [`checkpoints/training_report.json`](checkpoints/training_report.json). The curve shows validation performance used to select the checkpoint, not independent test-set performance.*
 
 | Metric | Value | Note |
 |--------|-------|------|
