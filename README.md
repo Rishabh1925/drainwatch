@@ -1,10 +1,10 @@
 # DrainWatch
 
-![From drain images to actionable inspections. An inspector photographs a drain, and an overlay highlights water and waste for review.](docs/assets/drainwatch-overview.png)
+AI-powered urban drainage monitoring system. DrainWatch accepts manually submitted drain images, runs transformer-based semantic segmentation to classify water versus solid waste occlusion, computes a per-drain Choke Index, and surfaces critical blockages in a municipal operations dashboard. A Choke Index of 70% or above is classified as critical; operators verify the inspection, create an incident, and assign a field crew. Continuous camera-source ingestion (CCTV and drone feeds on a schedule) is planned but not yet implemented.
 
 [Run locally](#quick-start---run-locally) · [See the workflow](#drainwatch-at-a-glance) · [Explore the architecture](#system-architecture) · [Review model results](#evaluation-results-and-limitations)
 
-AI-powered urban drainage monitoring system. DrainWatch accepts manually submitted drain images, runs transformer-based semantic segmentation to classify water versus solid waste occlusion, computes a per-drain Choke Index, and surfaces critical blockages in a municipal operations dashboard. A Choke Index of 70% or above is classified as critical; operators verify the inspection, create an incident, and assign a field crew. Continuous camera-source ingestion (CCTV and drone feeds on a schedule) is planned but not yet implemented.
+![An inspector photographs a drain, and an overlay highlights water and waste for review.](docs/assets/inspection-overview.png)
 
 This repository contains the full stack: the Python inference backend, the React operations dashboard, the composite training pipeline, and the AWS ECS Fargate deployment configuration. The trained SegFormer checkpoint is not included in the repository (it is 15 MB); see [Model Checkpoint Setup](#model-checkpoint-setup) for how to obtain it.
 
